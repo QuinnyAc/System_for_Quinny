@@ -1,7 +1,8 @@
-import { getAccessToken } from "@/lib/auth";
+import { clearAccessToken, getAccessToken } from "@/lib/auth";
 
 const API_ORIGIN = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const API_ROOT = `${API_ORIGIN.replace(/\/$/, "")}/api/v1`;
+const REQUIRE_AUTH = process.env.NEXT_PUBLIC_REQUIRE_AUTH === "true";
 
 export class ApiError extends Error {
   status: number;
@@ -26,12 +27,39 @@ function requestHeaders(init?: RequestInit) {
   return headers;
 }
 
+async function fetchApi(path: string, init?: RequestInit): Promise<Response> {
+  const url = `${API_ROOT}${path}`;
+  const hadAccessToken = Boolean(getAccessToken());
+  const request = () =>
+    fetch(url, {
+      ...init,
+      cache: "no-store",
+      headers: requestHeaders(init),
+    });
+
+  const response = await request();
+  if (response.status !== 401) {
+    return response;
+  }
+
+  if (hadAccessToken) {
+    clearAccessToken();
+  }
+
+  if (REQUIRE_AUTH) {
+    if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+      window.location.assign("/login");
+    }
+    return response;
+  }
+
+  // Codespaces and local development can use the anonymous development user.
+  // Retry once without a stale token after a restart or JWT secret change.
+  return hadAccessToken ? request() : response;
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_ROOT}${path}`, {
-    ...init,
-    cache: "no-store",
-    headers: requestHeaders(init),
-  });
+  const response = await fetchApi(path, init);
 
   if (response.status === 204) {
     return undefined as T;
@@ -50,10 +78,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export async function downloadApiFile(path: string, filename: string): Promise<void> {
-  const response = await fetch(`${API_ROOT}${path}`, {
-    cache: "no-store",
-    headers: requestHeaders(),
-  });
+  const response = await fetchApi(path);
 
   if (!response.ok) {
     const body = await response.json().catch(() => null);
